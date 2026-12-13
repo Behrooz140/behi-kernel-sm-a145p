@@ -197,6 +197,38 @@ jobs:
           echo "Droidspaces patch applied."
 
 
+      - name: Set up KernelSU ${KSU_TAG}
+        run: |
+          set -euo pipefail
+          cd kernel-6.6
+
+          git clone https://github.com/tiann/KernelSU.git KernelSU
+          cd KernelSU
+          git checkout -q "${KSU_COMMIT}"
+          test "$(git rev-parse HEAD)" = "${KSU_COMMIT}"
+          KSU_COMMITS_ACTUAL="$(git rev-list --count HEAD)"
+          echo "KernelSU commits: ${KSU_COMMITS_ACTUAL} (expected ${KSU_COMMITS})"
+          test "${KSU_COMMITS_ACTUAL}" = "${KSU_COMMITS}"
+          echo "KernelSU version: $((30000 + KSU_COMMITS_ACTUAL))"
+
+          # Pin the version macro as well. The Bazel sandbox may not expose
+          # KernelSU/.git, which would make Kbuild fall back to version 16 and
+          # the manager would reject the kernel. 30000 + 2680 = 32680.
+          KSU_VERSION="$((30000 + KSU_COMMITS))"
+          # We are already inside the KernelSU checkout, so search the
+          # current directory rather than a nested KernelSU/ path.
+          find . -type f -name '*.c' \
+            -exec sed -i "1i #undef KSU_VERSION\n#define KSU_VERSION ${KSU_VERSION}" {} +
+          echo "Pinned KSU_VERSION=${KSU_VERSION}"
+          cd ..
+
+          ln -sfn "$(realpath --relative-to=drivers KernelSU/kernel)" drivers/kernelsu
+          grep -q "kernelsu" drivers/Makefile || \
+            printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+          grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || \
+            sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+
+
       - name: Enable required kernel configs
         run: |
           set -euo pipefail
