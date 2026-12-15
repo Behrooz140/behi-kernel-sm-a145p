@@ -29,7 +29,7 @@ env:
   # Base firmware release must stay identical to stock so the vermagic stamp
   # matches the prebuilt /vendor modules. The user-visible release string adds
   # the "behi" branding and the package version at the end:
-  # 6.6.144-android15-8-abA145PXXSFDZK1-4k-behi-v1.6.3
+  # 6.6.144-android15-8-abA145PXXSFDZK1-4k-behi-v1.6.4-noksu (test branch)
   #
   # Cutting a new release (every kernel update):
   #   1. bump CONFIG_LOCALVERSION ("-4k-behi-vX.Y") in
@@ -43,9 +43,8 @@ env:
   # /vendor modules were built against 6.6.118 and their vermagic is fixed, so
   # it must not follow the (newer) kernel version we rebase onto.
   STOCK_VERMAGIC: '6.6.118-android15-8-abA145PXXSFDZK1-4k SMP preempt mod_unload modversions aarch64'
-  KSU_TAG: v3.3.1
-  KSU_COMMIT: 0c0fdb960178fa12d80d6cbcfdcb6ad8be6a865d
-  KSU_COMMITS: '2680'
+  # Test build: KernelSU is intentionally omitted. Keep the driver out of the
+  # build entirely; no KSU manager support and no KSU version in build-info.
   DROIDSPACES_COMMIT: cdadb9eb5d0f86aacffff60776333e6f6b73a30a
   MBOOTIMG_COMMIT: d2bb0af5ba6d3198a3e99529c97eda1be0b5a093
   AVB_COMMIT: 3328b7b60ae384e1a92f44d7e6f3ac021c2b05be
@@ -197,37 +196,12 @@ jobs:
           echo "Droidspaces patch applied."
 
 
-      - name: Set up KernelSU ${KSU_TAG}
+      - name: Verify KernelSU is absent (test build)
         run: |
           set -euo pipefail
-          cd kernel-6.6
-
-          git clone https://github.com/tiann/KernelSU.git KernelSU
-          cd KernelSU
-          git checkout -q "${KSU_COMMIT}"
-          test "$(git rev-parse HEAD)" = "${KSU_COMMIT}"
-          KSU_COMMITS_ACTUAL="$(git rev-list --count HEAD)"
-          echo "KernelSU commits: ${KSU_COMMITS_ACTUAL} (expected ${KSU_COMMITS})"
-          test "${KSU_COMMITS_ACTUAL}" = "${KSU_COMMITS}"
-          echo "KernelSU version: $((30000 + KSU_COMMITS_ACTUAL))"
-
-          # Pin the version macro as well. The Bazel sandbox may not expose
-          # KernelSU/.git, which would make Kbuild fall back to version 16 and
-          # the manager would reject the kernel. 30000 + 2680 = 32680.
-          KSU_VERSION="$((30000 + KSU_COMMITS))"
-          # We are already inside the KernelSU checkout, so search the
-          # current directory rather than a nested KernelSU/ path.
-          find . -type f -name '*.c' \
-            -exec sed -i "1i #undef KSU_VERSION\n#define KSU_VERSION ${KSU_VERSION}" {} +
-          echo "Pinned KSU_VERSION=${KSU_VERSION}"
-          cd ..
-
-          ln -sfn "$(realpath --relative-to=drivers KernelSU/kernel)" drivers/kernelsu
-          grep -q "kernelsu" drivers/Makefile || \
-            printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
-          grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || \
-            sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
-
+          test ! -e kernel-6.6/drivers/kernelsu
+          ! grep -q 'CONFIG_KSU=y' kernel-6.6/arch/arm64/configs/gki_defconfig
+          echo "KernelSU is not present in this test build."
 
       - name: Enable required kernel configs
         run: |
@@ -371,14 +345,17 @@ jobs:
           done
 
           echo "=== Config sanity check ==="
-          for opt in CONFIG_KSU CONFIG_SYSVIPC CONFIG_POSIX_MQUEUE CONFIG_IPC_NS CONFIG_PID_NS CONFIG_USER_NS CONFIG_MODVERSIONS; do
+          for opt in CONFIG_SYSVIPC CONFIG_POSIX_MQUEUE CONFIG_IPC_NS CONFIG_PID_NS CONFIG_USER_NS CONFIG_MODVERSIONS; do
             grep -q "^${opt}=y" "$KCONFIG" || { echo "ERROR: ${opt} is not enabled in $KCONFIG"; exit 1; }
           done
+          if grep -q '^CONFIG_KSU=y' "$KCONFIG"; then
+            echo "ERROR: CONFIG_KSU must stay disabled in the no-KSU test build"; exit 1
+          fi
           grep -q "^# CONFIG_MODULE_SIG_PROTECT is not set" "$KCONFIG" || {
             echo "ERROR: CONFIG_MODULE_SIG_PROTECT must stay disabled"; exit 1; }
           grep -q "^CONFIG_LOCALVERSION=\"-4k-behi-v${VERSION}\"" "$KCONFIG" || {
             echo "ERROR: CONFIG_LOCALVERSION must be -4k-behi-v${VERSION}"; exit 1; }
-          echo "KSU/SYSVIPC/namespaces enabled; SIG_PROTECT off; LOCALVERSION=-4k-behi-v${VERSION}"
+          echo "KernelSU absent; SYSVIPC/namespaces enabled; SIG_PROTECT off; LOCALVERSION=-4k-behi-v${VERSION}"
 
           echo "=== Advanced feature sanity check ==="
           for opt in \
@@ -489,7 +466,7 @@ jobs:
             echo "Source date     : $(date -u -d "@${SOURCE_DATE_EPOCH}" '+%Y-%m-%d %H:%M:%S') (SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH})"
             echo "Build number    : ${BUILD_NUMBER} (localversion -ab suffix)"
             echo "AOSP manifest   : common-android15-6.6 @ ${AOSP_MANIFEST_COMMIT}"
-            echo "KernelSU        : ${KSU_TAG} (${KSU_COMMIT}, ${KSU_COMMITS} commits, version $((30000 + KSU_COMMITS)))"
+            echo "KernelSU        : not included (no-KSU test build)"
             echo "Droidspaces     : ${DROIDSPACES_COMMIT} (SYSVIPC kABI padding)"
             echo "mkbootimg       : ${MBOOTIMG_COMMIT}"
             echo "avbtool         : ${AVB_COMMIT}"
@@ -510,6 +487,14 @@ jobs:
           - \`A145P-Kernel-v${VERSION}-boot.img\` — 32 MiB boot image (header v4, AVB test-key signed)
           - \`A145P-Kernel-v${VERSION}-Odin.tar.md5\` — Odin AP slot package containing \`boot.img\`
           - \`build-info.txt\`, \`SHA256SUMS\`
+
+          ## Changes in 1.6.4-noksu
+
+          - KernelSU is intentionally omitted from this test build. There is no
+            KernelSU driver in the kernel and no KSU manager support.
+          - All other features and ABI pins are unchanged from v1.6.3. This is
+            a test artifact only: no GitHub release is published from the
+            `bump/noksu-test` branch.
 
           ## Changes in 1.6.3
 
@@ -551,7 +536,7 @@ jobs:
 
           ## Features
 
-          - KernelSU ${KSU_TAG} (version $((30000 + KSU_COMMITS)))
+          - KernelSU: not included (test build)
           - SYSVIPC / POSIX mqueue / IPC + PID + USER namespaces (Droidspaces-ready)
           - TMPFS POSIX ACL/XATTR, netfilter/ipset additions
           - CAKE qdisc, MACVLAN for containers (Droidspaces)
@@ -589,7 +574,7 @@ jobs:
 
           - **Unlocked bootloader** (the boot image is signed with a public AOSP test key, not Samsung's key).
           - Base firmware \`${BUILD_NUMBER}\` (the module vermagic is pinned to it).
-          - Recommended: KernelSU manager ${KSU_TAG} or newer.
+          - This test build does not include KernelSU; do not install or expect a KernelSU manager to work.
 
           ## Flash (Odin)
 
